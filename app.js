@@ -48,7 +48,11 @@ const unpaidSal = () => (house.salaries || []).filter(x => x.amount > 0 && !entr
 
 /* Месечни сметки: due е список поткатегории, а '' значи целата категорија. */
 const dueOf = c => isPot(c) ? [] : c.due || (/сметк|кредит|рата/i.test(c.name) ? (c.subs?.length ? c.subs : ['']) : []);
-const bills = () => cats.flatMap(c => dueOf(c).map(sub => ({ c, sub, paid: entries.filter(e => e.cat === c.id && isOut(e) && (!sub || e.sub === sub)) })));
+// Ознака „веќе платено“ нема износ, па не влегува во ниту една пресметка.
+const markKey = (c, sub) => c.id + '|' + sub;
+const marks = () => house.paid?.[month] || [];
+const setMarks = l => push(store.saveHouse(hid, { paid: { ...house.paid, [month]: l } }));
+const bills = () => cats.flatMap(c => dueOf(c).map(sub => ({ c, sub, mark: marks().includes(markKey(c, sub)), paid: entries.filter(e => e.cat === c.id && isOut(e) && (!sub || e.sub === sub)) })));
 
 /* Брзи копчиња */
 const quick = () => (house.quick || [['Храна', 'КАМ'], ['Гориво', '']].map(([n, note]) => ({ cat: cats.find(c => c.name === n)?.id, sub: '', note }))).filter(x => catOf(x.cat));
@@ -108,8 +112,8 @@ function home() {
     : '<div class="note"><p>Внеси колку пари имаш сега, па ќе гледаш колку имаш вкупно во секој момент.</p><button class="go" id="opening">Внеси почетна состојба</button></div>';
   const sal = unpaidSal();
   const pay = now && house.opening && sal.length ? `<div class="note"><p>Плати за ${monthName(month).toLowerCase()} што уште не се потврдени:</p><div class="stack">${sal.map(x => `<button class="go" data-sal="${esc(x.id)}">${esc(x.name)}, ${den(x.amount)}</button>`).join('')}</div></div>` : '';
-  const bl = bills(), done = bl.filter(b => b.paid.length).length, bo = opened.has('bills');
-  const billCard = bl.length ? `<section class="card"><button class="sum" data-g="bills" aria-expanded="${bo}"><span class="row"><strong>Сметки за плаќање</strong><b>${done} од ${bl.length}</b></span><span class="row"><small>${done === bl.length ? 'сите се платени' : 'неплатени: ' + bl.filter(b => !b.paid.length).map(b => esc(b.sub || b.c.name)).join(', ')}</small><i class="chev"></i></span></button>${bo ? `<div class="lines">${bl.map((b, i) => `<button class="line" data-bill="${i}"><span class="row"><span class="tick ${b.paid.length ? 'on' : ''}">${esc(b.sub || b.c.name)}</span><b>${b.paid.length ? den(sumOf(b.paid, () => true)) : 'неплатено'}</b></span></button>`).join('')}</div>` : ''}</section>` : '';
+  const bl = bills(), done = bl.filter(b => b.paid.length || b.mark).length, bo = opened.has('bills');
+  const billCard = bl.length ? `<section class="card"><button class="sum" data-g="bills" aria-expanded="${bo}"><span class="row"><strong>Сметки за плаќање</strong><b>${done} од ${bl.length}</b></span><span class="row"><small>${done === bl.length ? 'сите се платени' : 'неплатени: ' + bl.filter(b => !b.paid.length && !b.mark).map(b => esc(b.sub || b.c.name)).join(', ')}</small><i class="chev"></i></span></button>${bo ? `<div class="lines">${bl.map((b, i) => `<button class="line" data-bill="${i}"><span class="row"><span class="tick ${b.paid.length || b.mark ? 'on' : ''}">${esc(b.sub || b.c.name)}</span><b>${b.paid.length ? den(sumOf(b.paid, () => true)) : b.mark ? 'веќе платено' : 'неплатено'}</b></span></button>`).join('')}</div>` : ''}</section>` : '';
   return `<header class="top">${monthBar()}<p>${left < 0 ? 'Над буџетот за' : 'Остануваат за трошење'}</p><div class="big">${den(Math.abs(left))}</div>${bar(out, plan)}<span>${pctText(out, plan)} потрошено, ${fmt(out)} од ${den(plan)}</span></header>
   <div class="pad" style="padding-top:0">${money}${pay}${w.length ? `<div class="note"><p>Касичките за ${monthName(month).toLowerCase()} уште не се наполнети: <b>${den(sumOf(w, () => true))}</b>.</p><button class="go" id="fill">Тргни ги на страна</button></div>` : ''}
   ${billCard}${Object.keys(GROUPS).map(group).join('')}</div>`;
@@ -195,7 +199,8 @@ function form(e) {
     <label for="note">Опис (не мора)</label><input id="note" maxlength="200" autocomplete="off" value="${esc(e.note)}">
     ${house.members.length > 1 ? `<div class="lab">Кој платил</div>${chips('who', house.members.map(m => [m, who(m)]))}` : ''}
     <label for="date">Датум</label><input id="date" type="date" required value="${esc(date)}">
-    <p class="err" id="err"></p><button class="go">Зачувај</button>${old ? '<p></p><button type="button" class="del" id="del">Избриши</button>' : ''}${isPot(c) ? '' : '<p></p><button type="button" id="mkq" style="width:100%">Направи брзо копче од ова</button>'}</form>`);
+    <p class="err" id="err"></p><button class="go">Зачувај</button>${old ? '<p></p><button type="button" class="del" id="del">Избриши</button>' : ''}${e.bill ? '<p></p><button type="button" id="mark" style="width:100%">Веќе е платено, без износ</button>' : ''}${isPot(c) || e.bill ? '' : '<p></p><button type="button" id="mkq" style="width:100%">Направи брзо копче од ова</button>'}</form>`);
+  if (e.bill) $('#mark').onclick = () => { setMarks([...marks(), markKey(c, st.sub || e.sub)]); $('#sheet').close(); toast('Означено како платено'); };
   if ($('#mkq')) $('#mkq').onclick = () => {
     const x = { cat: c.id, sub: st.sub, note: $('#note').value.trim() }, l = quick();
     if (l.some(y => y.cat === x.cat && y.sub === x.sub && y.note === x.note)) return toast('Веќе постои.');
@@ -332,7 +337,9 @@ document.addEventListener('click', async ev => {
   else if (b.id === 'income') editSalaries();
   else if (b.id === 'opening') editOpening();
   else if (d.sal) { const x = house.salaries.find(y => y.id === d.sal); salForm({ id: salId(x), type: 'sal', note: x.name, amount: x.amount, who: user.uid, month, date: today() }); }
-  else if (d.bill) { const x = bills()[d.bill]; x.paid.length === 1 ? form(x.paid[0]) : x.paid.length ? go('list', x.c.id) : form({ cat: x.c.id, sub: x.sub, amount: x.sub ? 0 : x.c.amount }); }
+  else if (d.bill) { const x = bills()[d.bill];
+    if (x.mark && !x.paid.length) { if (await ask(`Да се врати „${x.sub || x.c.name}“ во неплатени?`, 'Врати')) setMarks(marks().filter(k => k !== markKey(x.c, x.sub))); return; }
+    x.paid.length === 1 ? form(x.paid[0]) : x.paid.length ? go('list', x.c.id) : form({ bill: true, cat: x.c.id, sub: x.sub, amount: x.sub ? 0 : x.c.amount }); }
   else if (d.q) { const l = quick(), x = l[d.q]; if (await ask(`Да се избрише брзото копче „${quickName(x)}“?`, 'Избриши', true)) push(store.saveHouse(hid, { quick: l.filter(y => y !== x) })); }
   else if (b.id === 'myname') editOne('Моето име', 'Име', who(user.uid), v => ({ names: { ...house.names, [user.uid]: v } }));
   else if (b.id === 'copy') { try { await navigator.clipboard.writeText($('code').textContent); toast('Копирано'); } catch { toast('Држи на врската за да ја копираш.'); } }
