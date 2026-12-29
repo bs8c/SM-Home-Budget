@@ -74,3 +74,9 @@ code{display:block;background:var(--soft);padding:12px;border-radius:12px;overfl
 .line .meter .bar{flex:1;height:8px;margin:0}
 .meter small{min-width:3em;text-align:right;color:var(--dim);font-size:14px;font-variant-numeric:tabular-nums}
 .over .meter small{color:var(--bad);font-weight:650}
+/* Долно мени: полна позадина има само екранот на кој си. */
+#nav button{flex:1 1 0;padding:4px 2px;border-radius:16px;font-size:15px}
+#nav [aria-current]{background:var(--act);color:var(--onact);font-weight:700}
+#nav .add{background:none;color:var(--act);border:2px solid var(--act);padding:4px 2px;font-size:15px}
+.filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}.filters select{padding:10px 8px}
+#nofilter{width:100%}

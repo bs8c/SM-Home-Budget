@@ -25,6 +25,7 @@ const BASE = { income: 0, categories: [
 let user, hid, house, cats = [], month = today().slice(0, 7), entries = [], pots = [];
 let opened = new Set();
 try { opened = new Set(JSON.parse(localStorage.getItem('smhb-open')) || []); } catch {}
+let q = '', year = false, yearList = [], offYear;
 let tab = 'home', filter = null, offs = [], offMonth;
 const joinCode = (location.hash.match(/^#join=([\w-]+)$/) || [])[1];
 
@@ -91,9 +92,20 @@ function home() {
 }
 
 /* ---------- Трошоци ---------- */
-function list() {
-  const c = filter && catOf(filter);
-  const l = entries.filter(e => !c || e.cat === c.id).sort((a, b) => b.date.localeCompare(a.date) || (b.at || 0) - (a.at || 0));
+// Буквите се сведуваат на латиница без квачки, па „kam“ го наоѓа и „КАМ“.
+const LAT = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', ѓ: 'g', е: 'e', ж: 'z', з: 'z', ѕ: 'dz', и: 'i', ј: 'j', к: 'k', л: 'l', љ: 'lj', м: 'm', н: 'n', њ: 'nj', о: 'o', п: 'p', р: 'r', с: 's', т: 't', ќ: 'k', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'c', џ: 'dz', ш: 's' };
+const plain = t => String(t || '').normalize('NFC').toLowerCase().replace(/[а-џ]/g, c => LAT[c] || c).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const source = () => year ? yearList : entries;
+function found() {
+  const words = plain(q).split(/\s+/).filter(Boolean);
+  return source().filter(e => {
+    if (filter && e.cat !== filter) return false;
+    const text = plain([catOf(e.cat)?.name, e.sub, e.note, e.amount, fmt(e.amount)].join(' '));
+    return words.every(w => text.includes(w));
+  }).sort((a, b) => b.date.localeCompare(a.date) || (b.at || 0) - (a.at || 0));
+}
+function results() {
+  const l = found(), some = q.trim() || filter;
   let day = '';
   const rows = l.map(e => {
     const h = e.date !== day ? `<h2>${+e.date.slice(8)}.${+e.date.slice(5, 7)}.</h2>` : '';
@@ -101,9 +113,24 @@ function list() {
     const sub = [e.sub, e.note, house.members.length > 1 && who(e.who)].filter(Boolean).join(' · ');
     return `${h}<button class="cat ${e.type === 'in' ? 'potc' : ''}" data-e="${esc(e.id)}"><span class="row"><span>${esc(catOf(e.cat)?.name || 'Избришана категорија')}</span><b>${e.type === 'in' ? '+' : ''}${den(e.amount)}</b></span><small>${esc(sub)}</small></button>`;
   }).join('');
-  return `<header class="top">${monthBar()}<p>${c ? esc(c.name) : 'Потрошено вкупно'}</p><div class="big">${den(sumOf(l, e => e.type !== 'in'))}</div></header>
-  <div class="pad" style="padding-top:12px">${c ? '<button id="nofilter">Покажи ги сите</button>' : ''}${rows || '<p class="dim">Нема внесено ништо за овој месец.</p>'}</div>`;
+  $('#total').textContent = den(sumOf(l, e => e.type !== 'in'));
+  $('#count').textContent = `Записи: ${l.length}`;
+  $('#nofilter').hidden = !some;
+  $('#rows').innerHTML = rows || `<p class="dim">${some ? 'Нема таков трошок во овој период.' : 'Нема внесено ништо во овој период.'}</p>`;
 }
+function list() {
+  const label = year ? month.slice(0, 4) : monthName(month), k = year ? 12 : 1;
+  return `<header class="top"><div class="m"><button data-m="-${k}" aria-label="Претходен период">‹</button><b>${label}</b><button data-m="${k}" aria-label="Следен период">›</button></div><p>Потрошено</p><div class="big" id="total"></div><span id="count"></span></header>
+  <div class="pad" style="padding-top:16px"><input id="q" type="search" placeholder="Барај по опис, категорија или износ" aria-label="Барај трошок" autocomplete="off" enterkeyhint="search" value="${esc(q)}">
+  <div class="filters"><select id="fc" aria-label="Категорија"><option value="">Сите категории</option>${Object.entries(GROUPS).map(([g, n]) => `<optgroup label="${n}">${cats.filter(c => c.group === g).map(c => `<option value="${esc(c.id)}" ${c.id === filter ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</optgroup>`).join('')}</select>
+  <select id="fp" aria-label="Период"><option value="">Еден месец</option><option value="1" ${year ? 'selected' : ''}>Цела година</option></select></div>
+  <button id="nofilter" hidden>Исчисти филтер</button><div id="rows"></div></div>`;
+}
+$('#view').addEventListener('input', ev => { if (ev.target.id === 'q') { q = ev.target.value; results(); } });
+$('#view').addEventListener('change', ev => {
+  if (ev.target.id === 'fc') { filter = ev.target.value || null; results(); }
+  if (ev.target.id === 'fp') { year = !!ev.target.value; watchYear(); render(); }
+});
 
 /* ---------- Поставки ---------- */
 function settings() {
@@ -196,22 +223,25 @@ function editOne(title, label, value, save, numeric) {
 /* ---------- Прикажување ---------- */
 function render() {
   if (!hid || !house) return;
+  // Нови податоци не смеат да го прекинат пишувањето во полето за барање.
+  const old = document.activeElement?.id === 'q' && $('#q').selectionStart;
   $('#view').innerHTML = (demo ? '<p class="demo">Проба: ништо не се зачувува додека не се поврзе Firebase.</p>' : '') + { home, list, settings }[tab]();
+  if (tab === 'list') { results(); if (typeof old === 'number') { $('#q').focus({ preventScroll: true }); $('#q').setSelectionRange(old, old); } }
   const nav = $('#nav'); nav.hidden = false;
   nav.innerHTML = `<button data-t="home" ${tab === 'home' ? 'aria-current="page"' : ''}>Почетна</button><button data-t="list" ${tab === 'list' ? 'aria-current="page"' : ''}>Трошоци</button><button class="add" id="add">+ Додади</button><button data-t="settings" ${tab === 'settings' ? 'aria-current="page"' : ''}>Поставки</button>`;
 }
-function go(t, f = null) { tab = t; filter = f; render(); scrollTo(0, 0); }
+function go(t, f = null) { tab = t; filter = f; q = ''; if (year) { year = false; watchYear(); } render(); scrollTo(0, 0); }
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('#view button, #nav button'); if (!b || !house) return;
   const d = b.dataset;
   if (d.t) go(d.t);
-  else if (d.m) { month = shift(month, +d.m); watchMonth(); }
+  else if (d.m) { month = shift(month, +d.m); watchMonth(); if (year) { watchYear(); render(); } }
   else if (d.g) { opened.has(d.g) ? opened.delete(d.g) : opened.add(d.g); try { localStorage.setItem('smhb-open', JSON.stringify([...opened])); } catch {} render(); $(`[data-g="${d.g}"]`).focus({ preventScroll: true }); }
   else if (d.cat) go('list', d.cat);
-  else if (d.e) form(entries.find(e => e.id === d.e));
+  else if (d.e) form(source().find(e => e.id === d.e));
   else if (d.edit) editCat(catOf(d.edit));
   else if (b.id === 'add') filter && tab === 'list' && catOf(filter) ? form({ cat: filter }) : pick();
-  else if (b.id === 'nofilter') go('list');
+  else if (b.id === 'nofilter') { q = ''; filter = null; render(); }
   else if (b.id === 'newcat') editCat();
   else if (b.id === 'income') editOne('Месечни приходи', 'Двете плати заедно, во денари', fmt(house.income || 0), v => ({ income: parse(v) }), true);
   else if (b.id === 'myname') editOne('Моето име', 'Име', who(user.uid), v => ({ names: { ...house.names, [user.uid]: v } }));
@@ -227,8 +257,9 @@ document.addEventListener('click', async ev => {
 
 /* ---------- Почеток ---------- */
 const lost = e => { console.error(e); if (e.code === 'permission-denied') { store.forget(user.uid); stop(); start(true); } else toast('Нема врска со базата.'); };
-function stop() { offs.forEach(f => f()); offs = []; offMonth?.(); offMonth = null; hid = house = null; cats = []; entries = []; pots = []; $('#nav').hidden = true; }
+function stop() { offs.forEach(f => f()); offs = []; offMonth?.(); offMonth = null; offYear?.(); offYear = null; year = false; yearList = []; q = ''; hid = house = null; cats = []; entries = []; pots = []; $('#nav').hidden = true; }
 function watchMonth() { offMonth?.(); entries = []; offMonth = store.subMonth(hid, month, l => { entries = l; render(); }, lost); render(); }
+function watchYear() { offYear?.(); offYear = null; yearList = []; if (year) offYear = store.subYear(hid, month.slice(0, 4), l => { yearList = l; render(); }, lost); }
 function open(h) {
   hid = h; if (joinCode) history.replaceState(null, '', location.pathname);
   offs = [
