@@ -23,6 +23,8 @@ const BASE = { income: 0, categories: [
 ] };
 
 let user, hid, house, cats = [], month = today().slice(0, 7), entries = [], pots = [];
+let opened = new Set();
+try { opened = new Set(JSON.parse(localStorage.getItem('smhb-open')) || []); } catch {}
 let tab = 'home', filter = null, offs = [], offMonth;
 const joinCode = (location.hash.match(/^#join=([\w-]+)$/) || [])[1];
 
@@ -60,7 +62,10 @@ function sheet(title, html) {
 
 /* ---------- Почетна ---------- */
 const monthBar = () => `<div class="m"><button data-m="-1" aria-label="Претходен месец">‹</button><b>${monthName(month)}</b><button data-m="1" aria-label="Следен месец">›</button></div>`;
-const bar = (part, all) => `<span class="bar"><i style="width:${all > 0 ? Math.min(100, Math.max(0, part / all * 100)) : part > 0 ? 100 : 0}%"></i></span>`;
+// Зелено до 80%, жолто до 100%, црвено над буџетот.
+const pct = (part, all) => all > 0 ? (part > all ? Math.max(101, Math.round(part / all * 100)) : Math.min(part < all ? 99 : 100, Math.round(part / all * 100))) : part > 0 ? 101 : 0;
+const pctText = (part, all) => all > 0 || !part ? pct(part, all) + '%' : 'без буџет';
+const bar = (part, all) => { const p = pct(part, all); return `<span class="bar ${p > 100 ? 'bad' : p >= 80 ? 'near' : 'ok'}"><i style="width:${Math.min(100, Math.max(0, p))}%"></i></span>`; };
 
 function home() {
   const daily = cats.filter(c => !isPot(c));
@@ -69,16 +74,18 @@ function home() {
   const group = g => {
     const l = cats.filter(c => c.group === g);
     if (!l.length) return '';
-    if (g === 'pots') return `<h2>${GROUPS[g]}<small>вкупно ${den(l.reduce((a, c) => a + balance(c), 0))}</small></h2>` + l.map(c => {
-      const b = balance(c);
-      return `<button class="cat potc ${b < 0 ? 'over' : ''}" data-cat="${esc(c.id)}"><span class="row"><span>${esc(c.name)}</span><b>${den(b)}</b></span><small>${den(c.amount)} месечно</small></button>`;
+    const pot = g === 'pots', on = opened.has(g);
+    const all = sumOf(l, () => true), used = l.reduce((a, c) => a + spent(c), 0);
+    const total = pot ? l.reduce((a, c) => a + balance(c), 0) : all - used;
+    // Затворена картичка сепак кажува ако некоја категорија е надмината.
+    const over = l.filter(c => (pot ? balance(c) : c.amount - spent(c)) < 0);
+    const rows = l.map(c => {
+      const r = pot ? balance(c) : c.amount - spent(c);
+      return `<button class="line ${r < 0 ? 'over' : pot ? 'potc' : ''}" data-cat="${esc(c.id)}"><span class="row"><span>${esc(c.name)}</span><b>${pot || r >= 0 ? den(r) : 'над ' + den(-r)}</b></span>${pot ? '' : `<span class="meter">${bar(spent(c), c.amount)}<small>${pctText(spent(c), c.amount)}</small></span>`}</button>`;
     }).join('');
-    return `<h2>${GROUPS[g]}<small>остануваат ${den(l.reduce((a, c) => a + c.amount - spent(c), 0))}</small></h2>` + l.map(c => {
-      const s = spent(c), r = c.amount - s;
-      return `<button class="cat ${r < 0 ? 'over' : ''}" data-cat="${esc(c.id)}"><span class="row"><span>${esc(c.name)}</span><b>${r < 0 ? 'над ' + den(-r) : den(r)}</b></span>${bar(s, c.amount)}<small>потрошено ${fmt(s)} од ${den(c.amount)}</small></button>`;
-    }).join('');
+    return `<section class="card"><button class="sum ${total < 0 ? 'over' : pot ? 'potc' : ''}" data-g="${g}" aria-expanded="${on}"><span class="row"><strong>${GROUPS[g]}</strong><b>${total < 0 && !pot ? 'над ' + den(-total) : den(total)}</b></span>${pot ? '' : bar(used, all)}<span class="row"><small>${pot ? 'заштедено вкупно' : `${pctText(used, all)} потрошено, ${fmt(used)} од ${den(all)}`}</small><i class="chev"></i></span>${over.length && !on ? `<small class="warn">Надминато: ${over.map(c => esc(c.name)).join(', ')}</small>` : ''}</button>${on ? `<div class="lines">${rows}</div>` : ''}</section>`;
   };
-  return `<header class="top">${monthBar()}<p>${left < 0 ? 'Над буџетот за' : 'Остануваат за трошење'}</p><div class="big">${den(Math.abs(left))}</div>${bar(out, plan)}<span>потрошено ${fmt(out)} од ${den(plan)}</span></header>
+  return `<header class="top">${monthBar()}<p>${left < 0 ? 'Над буџетот за' : 'Остануваат за трошење'}</p><div class="big">${den(Math.abs(left))}</div>${bar(out, plan)}<span>${pctText(out, plan)} потрошено, ${fmt(out)} од ${den(plan)}</span></header>
   <div class="pad" style="padding-top:0">${w.length ? `<div class="note"><p>Касичките за ${monthName(month).toLowerCase()} уште не се наполнети: <b>${den(sumOf(w, () => true))}</b>.</p><button class="go" id="fill">Тргни ги на страна</button></div>` : ''}
   ${Object.keys(GROUPS).map(group).join('')}</div>`;
 }
@@ -91,7 +98,7 @@ function list() {
   const rows = l.map(e => {
     const h = e.date !== day ? `<h2>${+e.date.slice(8)}.${+e.date.slice(5, 7)}.</h2>` : '';
     day = e.date;
-    const sub = [e.sub, e.note, who(e.who)].filter(Boolean).join(' · ');
+    const sub = [e.sub, e.note, house.members.length > 1 && who(e.who)].filter(Boolean).join(' · ');
     return `${h}<button class="cat ${e.type === 'in' ? 'potc' : ''}" data-e="${esc(e.id)}"><span class="row"><span>${esc(catOf(e.cat)?.name || 'Избришана категорија')}</span><b>${e.type === 'in' ? '+' : ''}${den(e.amount)}</b></span><small>${esc(sub)}</small></button>`;
   }).join('');
   return `<header class="top">${monthBar()}<p>${c ? esc(c.name) : 'Потрошено вкупно'}</p><div class="big">${den(sumOf(l, e => e.type !== 'in'))}</div></header>
@@ -199,6 +206,7 @@ document.addEventListener('click', async ev => {
   const d = b.dataset;
   if (d.t) go(d.t);
   else if (d.m) { month = shift(month, +d.m); watchMonth(); }
+  else if (d.g) { opened.has(d.g) ? opened.delete(d.g) : opened.add(d.g); try { localStorage.setItem('smhb-open', JSON.stringify([...opened])); } catch {} render(); $(`[data-g="${d.g}"]`).focus({ preventScroll: true }); }
   else if (d.cat) go('list', d.cat);
   else if (d.e) form(entries.find(e => e.id === d.e));
   else if (d.edit) editCat(catOf(d.edit));
