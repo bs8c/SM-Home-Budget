@@ -26,16 +26,33 @@ let user, hid, house, cats = [], month = today().slice(0, 7), entries = [], pots
 let opened = new Set();
 try { opened = new Set(JSON.parse(localStorage.getItem('smhb-open')) || []); } catch {}
 let q = '', year = false, yearList = [], offYear;
+let since = [], offSince, sinceDate;
 let tab = 'home', filter = null, offs = [], offMonth;
 const joinCode = (location.hash.match(/^#join=([\w-]+)$/) || [])[1];
 
 const sumOf = (l, f) => l.reduce((a, x) => a + (f(x) ? x.amount : 0), 0);
 const isPot = c => c.group === 'pots';
-const spent = c => sumOf(entries, e => e.cat === c.id && e.type !== 'in');
+const spent = c => sumOf(entries, e => e.cat === c.id && isOut(e));
 const balance = c => sumOf(pots, e => e.cat === c.id && e.type === 'in') - sumOf(pots, e => e.cat === c.id && e.type !== 'in');
 const catOf = id => cats.find(c => c.id === id);
 const who = id => house?.names?.[id] || '?';
 const depId = c => `dep_${month}_${c.id}`;
+const isOut = e => e.type !== 'in' && e.type !== 'sal';
+
+/* Пари на сметка: почетната состојба плус сè што е внесено по неа. */
+const after = e => { const o = house.opening; return e.date > o.date || (e.date === o.date && (e.at || 0) > o.at); };
+const total = () => house.opening.amount + since.reduce((a, e) => a + (!after(e) || e.type === 'in' || e.skip ? 0 : e.type === 'sal' ? e.amount : -e.amount), 0);
+const inPots = () => cats.filter(isPot).reduce((a, c) => a + balance(c), 0);
+const salId = x => `sal_${month}_${x.id}`;
+const unpaidSal = () => (house.salaries || []).filter(x => x.amount > 0 && !entries.some(e => e.id === salId(x)));
+
+/* Месечни сметки: due е список поткатегории, а '' значи целата категорија. */
+const dueOf = c => isPot(c) ? [] : c.due || (/сметк|кредит|рата/i.test(c.name) ? (c.subs?.length ? c.subs : ['']) : []);
+const bills = () => cats.flatMap(c => dueOf(c).map(sub => ({ c, sub, paid: entries.filter(e => e.cat === c.id && isOut(e) && (!sub || e.sub === sub)) })));
+
+/* Брзи копчиња */
+const quick = () => (house.quick || [['Храна', 'КАМ'], ['Гориво', '']].map(([n, note]) => ({ cat: cats.find(c => c.name === n)?.id, sub: '', note }))).filter(x => catOf(x.cat));
+const quickName = x => x.note || x.sub || catOf(x.cat).name;
 const waiting = () => cats.filter(c => isPot(c) && c.amount > 0 && !entries.some(e => e.id === depId(c)));
 
 let toastT;
@@ -86,9 +103,16 @@ function home() {
     }).join('');
     return `<section class="card"><button class="sum ${total < 0 ? 'over' : pot ? 'potc' : ''}" data-g="${g}" aria-expanded="${on}"><span class="row"><strong>${GROUPS[g]}</strong><b>${total < 0 && !pot ? 'над ' + den(-total) : den(total)}</b></span>${pot ? '' : bar(used, all)}<span class="row"><small>${pot ? 'заштедено вкупно' : `${pctText(used, all)} потрошено, ${fmt(used)} од ${den(all)}`}</small><i class="chev"></i></span>${over.length && !on ? `<small class="warn">Надминато: ${over.map(c => esc(c.name)).join(', ')}</small>` : ''}</button>${on ? `<div class="lines">${rows}</div>` : ''}</section>`;
   };
+  const now = month >= today().slice(0, 7);
+  const money = house.opening ? `<section class="card"><button class="sum ${total() < 0 ? 'over' : ''}" id="opening"><span class="row"><strong>Имаш вкупно</strong><b>${den(total())}</b></span><span class="row"><small>слободни ${den(total() - inPots())}</small><small>во касички ${den(inPots())}</small></span></button></section>`
+    : '<div class="note"><p>Внеси колку пари имаш сега, па ќе гледаш колку имаш вкупно во секој момент.</p><button class="go" id="opening">Внеси почетна состојба</button></div>';
+  const sal = unpaidSal();
+  const pay = now && house.opening && sal.length ? `<div class="note"><p>Плати за ${monthName(month).toLowerCase()} што уште не се потврдени:</p><div class="stack">${sal.map(x => `<button class="go" data-sal="${esc(x.id)}">${esc(x.name)}, ${den(x.amount)}</button>`).join('')}</div></div>` : '';
+  const bl = bills(), done = bl.filter(b => b.paid.length).length, bo = opened.has('bills');
+  const billCard = bl.length ? `<section class="card"><button class="sum" data-g="bills" aria-expanded="${bo}"><span class="row"><strong>Сметки за плаќање</strong><b>${done} од ${bl.length}</b></span><span class="row"><small>${done === bl.length ? 'сите се платени' : 'неплатени: ' + bl.filter(b => !b.paid.length).map(b => esc(b.sub || b.c.name)).join(', ')}</small><i class="chev"></i></span></button>${bo ? `<div class="lines">${bl.map((b, i) => `<button class="line" data-bill="${i}"><span class="row"><span class="tick ${b.paid.length ? 'on' : ''}">${esc(b.sub || b.c.name)}</span><b>${b.paid.length ? den(sumOf(b.paid, () => true)) : 'неплатено'}</b></span></button>`).join('')}</div>` : ''}</section>` : '';
   return `<header class="top">${monthBar()}<p>${left < 0 ? 'Над буџетот за' : 'Остануваат за трошење'}</p><div class="big">${den(Math.abs(left))}</div>${bar(out, plan)}<span>${pctText(out, plan)} потрошено, ${fmt(out)} од ${den(plan)}</span></header>
-  <div class="pad" style="padding-top:0">${w.length ? `<div class="note"><p>Касичките за ${monthName(month).toLowerCase()} уште не се наполнети: <b>${den(sumOf(w, () => true))}</b>.</p><button class="go" id="fill">Тргни ги на страна</button></div>` : ''}
-  ${Object.keys(GROUPS).map(group).join('')}</div>`;
+  <div class="pad" style="padding-top:0">${money}${pay}${w.length ? `<div class="note"><p>Касичките за ${monthName(month).toLowerCase()} уште не се наполнети: <b>${den(sumOf(w, () => true))}</b>.</p><button class="go" id="fill">Тргни ги на страна</button></div>` : ''}
+  ${billCard}${Object.keys(GROUPS).map(group).join('')}</div>`;
 }
 
 /* ---------- Трошоци ---------- */
@@ -100,7 +124,7 @@ function found() {
   const words = plain(q).split(/\s+/).filter(Boolean);
   return source().filter(e => {
     if (filter && e.cat !== filter) return false;
-    const text = plain([catOf(e.cat)?.name, e.sub, e.note, e.amount, fmt(e.amount)].join(' '));
+    const text = plain([e.type === 'sal' ? 'Плата' : catOf(e.cat)?.name, e.sub, e.note, e.amount, fmt(e.amount)].join(' '));
     return words.every(w => text.includes(w));
   }).sort((a, b) => b.date.localeCompare(a.date) || (b.at || 0) - (a.at || 0));
 }
@@ -110,10 +134,10 @@ function results() {
   const rows = l.map(e => {
     const h = e.date !== day ? `<h2>${+e.date.slice(8)}.${+e.date.slice(5, 7)}.</h2>` : '';
     day = e.date;
-    const sub = [e.sub, e.note, house.members.length > 1 && who(e.who)].filter(Boolean).join(' · ');
-    return `${h}<button class="cat ${e.type === 'in' ? 'potc' : ''}" data-e="${esc(e.id)}"><span class="row"><span>${esc(catOf(e.cat)?.name || 'Избришана категорија')}</span><b>${e.type === 'in' ? '+' : ''}${den(e.amount)}</b></span><small>${esc(sub)}</small></button>`;
+    const sub = [e.skip && 'веќе во почетната состојба', e.sub, e.note, house.members.length > 1 && who(e.who)].filter(Boolean).join(' · ');
+    return `${h}<button class="cat ${isOut(e) ? '' : 'potc'}" data-e="${esc(e.id)}"><span class="row"><span>${esc(e.type === 'sal' ? 'Плата' : catOf(e.cat)?.name || 'Избришана категорија')}</span><b>${isOut(e) ? '' : '+'}${den(e.amount)}</b></span><small>${esc(sub)}</small></button>`;
   }).join('');
-  $('#total').textContent = den(sumOf(l, e => e.type !== 'in'));
+  $('#total').textContent = den(sumOf(l, isOut));
   $('#count').textContent = `Записи: ${l.length}`;
   $('#nofilter').hidden = !some;
   $('#rows').innerHTML = rows || `<p class="dim">${some ? 'Нема таков трошок во овој период.' : 'Нема внесено ништо во овој период.'}</p>`;
@@ -137,9 +161,11 @@ function settings() {
   const plan = sumOf(cats, () => true), rest = (house.income || 0) - plan;
   const link = location.origin + location.pathname + '#join=' + hid;
   return `<div class="pad" style="padding-top:calc(env(safe-area-inset-top) + 20px)"><h1>Поставки</h1>
-  <button class="cat" id="income"><span class="row"><span>Месечни приходи</span><b>${den(house.income || 0)}</b></span><small>распоредено ${den(plan)}, ${rest < 0 ? 'повеќе од приходите за ' + den(-rest) : 'нераспоредено ' + den(rest)}</small></button>
+  <button class="cat" id="income"><span class="row"><span>Месечни приходи</span><b>${den(house.income || 0)}</b></span><small>${(house.salaries || []).map(x => esc(x.name) + ' ' + fmt(x.amount)).join(', ') || 'внеси ги платите посебно'}<br>распоредено ${den(plan)}, ${rest < 0 ? 'повеќе од приходите за ' + den(-rest) : 'нераспоредено ' + den(rest)}</small></button>
+  <button class="cat" id="opening"><span class="row"><span>Почетна состојба</span><b>${house.opening ? den(house.opening.amount) : 'не е внесена'}</b></span>${house.opening ? `<small>внесена на ${house.opening.date.split('-').reverse().map(Number).join('.')}</small>` : ''}</button>
   ${Object.entries(GROUPS).map(([g, n]) => `<h2>${n}</h2>` + cats.filter(c => c.group === g).map(c => `<button class="cat" data-edit="${esc(c.id)}"><span class="row"><span>${esc(c.name)}</span><b>${den(c.amount)}</b></span><small>${esc((c.subs || []).join(', '))}</small></button>`).join('')).join('')}
   <div class="stack" style="margin-top:20px"><button class="go" id="newcat">Нова категорија</button></div>
+  <h2>Брзи копчиња</h2><p class="dim">Ново додаваш при внесување трошок. Допри копче за да го избришеш.</p><div class="chips">${quick().map((x, i) => `<button data-q="${i}">${esc(quickName(x))}</button>`).join('') || '<span class="dim">Нема.</span>'}</div>
   <h2>Кој го користи буџетот</h2><p>${house.members.map(m => esc(who(m))).join(', ')}</p>
   ${house.members.length < 2 && !demo ? `<p class="dim">Прати ѝ ја оваа врска на втората личност. Може да се искористи само еднаш.</p><div class="stack"><code>${esc(link)}</code><button id="copy">Копирај врска</button></div>` : ''}
   <div class="stack" style="margin-top:28px"><button id="myname">Смени го моето име</button> <button id="out">${demo ? 'Почни одново' : 'Одјави се'}</button></div></div>`;
@@ -147,13 +173,16 @@ function settings() {
 
 /* ---------- Внесување ---------- */
 function pick() {
-  sheet('Каде оди трошокот?', Object.entries(GROUPS).map(([g, n]) => {
+  const qs = quick();
+  sheet('Каде оди трошокот?', (qs.length ? `<div class="lab">Брзо</div><div class="chips quick">${qs.map((x, i) => `<button data-qk="${i}">${esc(quickName(x))}</button>`).join('')}</div>` : '') + Object.entries(GROUPS).map(([g, n]) => {
     const l = cats.filter(c => c.group === g);
     return l.length ? `<div class="lab">${n}</div><div class="grid">${l.map(c => `<button data-c="${esc(c.id)}">${esc(c.name)}<small>${fmt(isPot(c) ? balance(c) : c.amount - spent(c))} останато</small></button>`).join('')}</div>` : '';
   }).join(''));
   $('#sheet').querySelectorAll('[data-c]').forEach(b => b.onclick = () => form({ cat: b.dataset.c }));
+  $('#sheet').querySelectorAll('[data-qk]').forEach(b => b.onclick = () => form({ ...qs[b.dataset.qk] }));
 }
 function form(e) {
+  if (e.type === 'sal') return salForm(e);
   const c = catOf(e.cat), old = !!e.id;
   if (!c) { toast('Категоријата е избришана.'); return; }
   const st = { sub: e.sub || '', who: e.who || user.uid, type: e.type || 'out' };
@@ -166,10 +195,15 @@ function form(e) {
     <label for="note">Опис (не мора)</label><input id="note" maxlength="200" autocomplete="off" value="${esc(e.note)}">
     ${house.members.length > 1 ? `<div class="lab">Кој платил</div>${chips('who', house.members.map(m => [m, who(m)]))}` : ''}
     <label for="date">Датум</label><input id="date" type="date" required value="${esc(date)}">
-    <p class="err" id="err"></p><button class="go">Зачувај</button>${old ? '<p></p><button type="button" class="del" id="del">Избриши</button>' : ''}</form>`);
+    <p class="err" id="err"></p><button class="go">Зачувај</button>${old ? '<p></p><button type="button" class="del" id="del">Избриши</button>' : ''}${isPot(c) ? '' : '<p></p><button type="button" id="mkq" style="width:100%">Направи брзо копче од ова</button>'}</form>`);
+  if ($('#mkq')) $('#mkq').onclick = () => {
+    const x = { cat: c.id, sub: st.sub, note: $('#note').value.trim() }, l = quick();
+    if (l.some(y => y.cat === x.cat && y.sub === x.sub && y.note === x.note)) return toast('Веќе постои.');
+    push(store.saveHouse(hid, { quick: [...l, x] })); toast('Додадено брзо копче: ' + quickName(x));
+  };
   const amt = $('#amt');
   amt.oninput = () => { const n = parse(amt.value); amt.value = n ? fmt(n) : ''; };
-  if (!old) amt.focus();
+  if (!old) { amt.focus(); amt.select(); }
   $('#f').querySelectorAll('[data-k] button').forEach(b => b.onclick = () => {
     const k = b.parentNode.dataset.k, v = b.dataset.v;
     st[k] = k === 'sub' && st[k] === v ? '' : v;
@@ -190,6 +224,49 @@ function form(e) {
     push(store.remove(hid, 'entries', e.id)); $('#sheet').close(); toast('Избришано');
   };
 }
+function salForm(e) {
+  const old = entries.concat(yearList).some(x => x.id === e.id);
+  sheet(e.note, `<form id="f"><label for="amt">Колку легна, во денари</label><input id="amt" class="sum" inputmode="numeric" autocomplete="off" value="${fmt(e.amount)}">
+    <label for="date">Датум</label><input id="date" type="date" required value="${esc(e.date)}"><p class="err" id="err"></p><button class="go">${old ? 'Зачувај' : 'Платата легна'}</button>
+    ${old ? '<p></p><button type="button" class="del" id="del">Избриши</button>' : '<p></p><button type="button" id="skip" style="width:100%">Веќе е во почетната состојба</button>'}</form>`);
+  const keep = skip => {
+    const amount = parse($('#amt').value), date = $('#date').value;
+    if (!amount || !date) { $('#err').textContent = 'Внеси износ и датум.'; return; }
+    push(store.save(hid, 'entries', e.id, { cat: '', sub: '', amount, note: e.note, who: e.who, type: 'sal', pot: false, skip, date, month: e.month, at: e.at || Date.now() }));
+    $('#sheet').close(); toast('Зачувано');
+  };
+  $('#amt').oninput = () => { const n = parse($('#amt').value); $('#amt').value = n ? fmt(n) : ''; };
+  $('#f').onsubmit = ev => { ev.preventDefault(); keep(!!e.skip); };
+  if (!old) $('#skip').onclick = () => keep(true);
+  else $('#del').onclick = async () => {
+    if (!await ask(`Да се избрише платата од ${den(e.amount)}?`, 'Избриши', true)) return;
+    push(store.remove(hid, 'entries', e.id)); $('#sheet').close(); toast('Избришано');
+  };
+}
+function editOpening() {
+  const has = house.opening;
+  sheet('Почетна состојба', `<form id="f"><p class="dim">Внеси колку пари имаш сега вкупно, заедно со касичките. Од ова се одзема и додава само она што ќе го внесеш потоа.${has ? ' Ако сумата не се совпаѓа со банката, внеси ја точната и сметањето почнува одново.' : ''}</p>
+    <label for="amt">Износ во денари</label><input id="amt" class="sum" inputmode="numeric" autocomplete="off" value="${has ? fmt(total()) : ''}"><p class="err" id="err"></p><button class="go">Зачувај</button></form>`);
+  $('#amt').oninput = () => { const n = parse($('#amt').value); $('#amt').value = n ? fmt(n) : ''; };
+  $('#f').onsubmit = async ev => {
+    ev.preventDefault(); const t = $('#amt').value.trim(), amount = parse(t);
+    if (!t && !has) { $('#err').textContent = 'Внеси износ.'; return; }
+    if (!await ask(`Да се постави состојбата на ${den(amount)}?`, 'Зачувај')) return;
+    push(store.saveHouse(hid, { opening: { amount, date: today(), at: Date.now() } })); $('#sheet').close(); toast('Зачувано');
+  };
+}
+function editSalaries() {
+  const l = house.salaries?.length ? [...house.salaries] : [{ id: newId(), name: 'Плата', amount: house.income || 0 }];
+  l.push({ id: newId(), name: '', amount: 0 });
+  sheet('Месечни приходи', `<form id="f"><p class="dim">Секоја плата во свој ред. За да тргнеш некоја, избриши го името.</p>${l.map((x, i) => `<div class="two sal"><input id="sn${i}" aria-label="Име" placeholder="Име" maxlength="30" value="${esc(x.name)}"><input id="sa${i}" aria-label="Износ" placeholder="Износ" inputmode="numeric" value="${x.amount ? fmt(x.amount) : ''}"></div>`).join('')}<p class="err"></p><button class="go">Зачувај</button></form>`);
+  $('#f').onsubmit = async ev => {
+    ev.preventDefault();
+    const salaries = l.map((x, i) => ({ id: x.id, name: $('#sn' + i).value.trim(), amount: parse($('#sa' + i).value) })).filter(x => x.name && x.amount);
+    const income = sumOf(salaries, () => true);
+    if (!await ask(`Да се зачуваат месечни приходи од ${den(income)}?`, 'Зачувај')) return;
+    push(store.saveHouse(hid, { salaries, income })); $('#sheet').close(); toast('Зачувано');
+  };
+}
 function editCat(c) {
   const isNew = !c; c = c || { name: '', group: 'needs', amount: 0, subs: [], order: Math.max(0, ...cats.map(x => x.order || 0)) + 1 };
   // Касичка и обична категорија се сметаат различно, па видот не се менува подоцна.
@@ -198,10 +275,19 @@ function editCat(c) {
     <label for="g">Група</label><select id="g">${groups.map(([g, n]) => `<option value="${g}" ${g === c.group ? 'selected' : ''}>${n}</option>`).join('')}</select>
     <label for="a">Месечен износ во денари</label><input id="a" inputmode="numeric" value="${fmt(c.amount)}">
     <label for="s">Поткатегории, одделени со запирка</label><input id="s" value="${esc((c.subs || []).join(', '))}">
-    <p class="err"></p><button class="go">Зачувај</button>${isNew ? '' : '<p></p><button type="button" class="del" id="del">Избриши категорија</button>'}</form>`);
+    <div id="duebox"></div><p class="err"></p><button class="go">Зачувај</button>${isNew ? '' : '<p></p><button type="button" class="del" id="del">Избриши категорија</button>'}</form>`);
+  const due = new Set(dueOf(c));
+  const subsNow = () => [...new Set($('#s').value.split(',').map(s => s.trim()).filter(Boolean))];
+  const dueNow = () => { const l = subsNow(); return (l.length ? l : ['']).filter(x => due.has(x)); };
+  const drawDue = () => {
+    const l = subsNow();
+    $('#duebox').innerHTML = $('#g').value === 'pots' ? '' : `<div class="lab">Се плаќа секој месец (за листата со сметки)</div><div class="chips">${(l.length ? l : ['']).map(x => `<button type="button" data-due="${esc(x)}" aria-pressed="${due.has(x)}">${esc(x || 'Да')}</button>`).join('')}</div>`;
+    $('#duebox').querySelectorAll('button').forEach(b => b.onclick = () => { const v = b.dataset.due; due.has(v) ? due.delete(v) : due.add(v); b.setAttribute('aria-pressed', due.has(v)); });
+  };
+  $('#s').oninput = $('#g').onchange = drawDue; drawDue();
   $('#f').onsubmit = async ev => {
     ev.preventDefault();
-    const x = { name: $('#n').value.trim(), group: $('#g').value, amount: parse($('#a').value), subs: [...new Set($('#s').value.split(',').map(s => s.trim()).filter(Boolean))], order: c.order || 0 };
+    const x = { due: $('#g').value === 'pots' ? [] : dueNow(), name: $('#n').value.trim(), group: $('#g').value, amount: parse($('#a').value), subs: subsNow(), order: c.order || 0 };
     if (!x.name) return;
     if (!isNew && !await ask(`Да се зачуваат промените во „${c.name}“?`, 'Зачувај')) return;
     push(store.save(hid, 'categories', c.id || newId(), x)); $('#sheet').close(); toast('Зачувано');
@@ -211,8 +297,8 @@ function editCat(c) {
     push(store.remove(hid, 'categories', c.id)); $('#sheet').close();
   };
 }
-function editOne(title, label, value, save, numeric) {
-  sheet(title, `<form id="f"><label for="v">${label}</label><input id="v" ${numeric ? 'inputmode="numeric"' : 'maxlength="30"'} value="${esc(value)}"><p class="err"></p><button class="go">Зачувај</button></form>`);
+function editOne(title, label, value, save) {
+  sheet(title, `<form id="f"><label for="v">${label}</label><input id="v" maxlength="30" value="${esc(value)}"><p class="err"></p><button class="go">Зачувај</button></form>`);
   $('#f').onsubmit = async ev => {
     ev.preventDefault(); const v = $('#v').value.trim(); if (!v) return;
     if (!await ask('Да се зачува промената?', 'Зачувај')) return;
@@ -243,7 +329,11 @@ document.addEventListener('click', async ev => {
   else if (b.id === 'add') filter && tab === 'list' && catOf(filter) ? form({ cat: filter }) : pick();
   else if (b.id === 'nofilter') { q = ''; filter = null; render(); }
   else if (b.id === 'newcat') editCat();
-  else if (b.id === 'income') editOne('Месечни приходи', 'Двете плати заедно, во денари', fmt(house.income || 0), v => ({ income: parse(v) }), true);
+  else if (b.id === 'income') editSalaries();
+  else if (b.id === 'opening') editOpening();
+  else if (d.sal) { const x = house.salaries.find(y => y.id === d.sal); salForm({ id: salId(x), type: 'sal', note: x.name, amount: x.amount, who: user.uid, month, date: today() }); }
+  else if (d.bill) { const x = bills()[d.bill]; x.paid.length === 1 ? form(x.paid[0]) : x.paid.length ? go('list', x.c.id) : form({ cat: x.c.id, sub: x.sub, amount: x.sub ? 0 : x.c.amount }); }
+  else if (d.q) { const l = quick(), x = l[d.q]; if (await ask(`Да се избрише брзото копче „${quickName(x)}“?`, 'Избриши', true)) push(store.saveHouse(hid, { quick: l.filter(y => y !== x) })); }
   else if (b.id === 'myname') editOne('Моето име', 'Име', who(user.uid), v => ({ names: { ...house.names, [user.uid]: v } }));
   else if (b.id === 'copy') { try { await navigator.clipboard.writeText($('code').textContent); toast('Копирано'); } catch { toast('Држи на врската за да ја копираш.'); } }
   else if (b.id === 'out') { if (await ask(demo ? 'Пробните записи ќе се избришат.' : 'Да те одјавам?', demo ? 'Почни одново' : 'Одјави ме')) store.signOut(); }
@@ -257,13 +347,19 @@ document.addEventListener('click', async ev => {
 
 /* ---------- Почеток ---------- */
 const lost = e => { console.error(e); if (e.code === 'permission-denied') { store.forget(user.uid); stop(); start(true); } else toast('Нема врска со базата.'); };
-function stop() { offs.forEach(f => f()); offs = []; offMonth?.(); offMonth = null; offYear?.(); offYear = null; year = false; yearList = []; q = ''; hid = house = null; cats = []; entries = []; pots = []; $('#nav').hidden = true; }
+function stop() { offs.forEach(f => f()); offs = []; offMonth?.(); offMonth = null; offSince?.(); offSince = null; sinceDate = undefined; since = []; offYear?.(); offYear = null; year = false; yearList = []; q = ''; hid = house = null; cats = []; entries = []; pots = []; $('#nav').hidden = true; }
 function watchMonth() { offMonth?.(); entries = []; offMonth = store.subMonth(hid, month, l => { entries = l; render(); }, lost); render(); }
 function watchYear() { offYear?.(); offYear = null; yearList = []; if (year) offYear = store.subYear(hid, month.slice(0, 4), l => { yearList = l; render(); }, lost); }
+// Се читаат само записите по почетната состојба, па базата не се чита цела.
+function watchSince() {
+  const d = house.opening?.date; if (d === sinceDate) return;
+  sinceDate = d; offSince?.(); offSince = null; since = [];
+  if (d) offSince = store.subSince(hid, d, l => { since = l; render(); }, lost);
+}
 function open(h) {
   hid = h; if (joinCode) history.replaceState(null, '', location.pathname);
   offs = [
-    store.subHouse(h, x => { if (x) { house = x; render(); } }, lost),
+    store.subHouse(h, x => { if (x) { house = x; watchSince(); render(); } }, lost),
     store.subCats(h, l => { cats = l.sort((a, b) => (a.order || 0) - (b.order || 0)); render(); }, lost),
     store.subPots(h, l => { pots = l; render(); }, lost)
   ];

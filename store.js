@@ -45,6 +45,7 @@ async function live() {
     subCats: (h, cb, err) => F.onSnapshot(col(h, 'categories'), s => cb(rows(s)), err),
     subMonth: (h, m, cb, err) => F.onSnapshot(F.query(col(h, 'entries'), F.where('month', '==', m)), s => cb(rows(s)), err),
     subYear: (h, y, cb, err) => F.onSnapshot(F.query(col(h, 'entries'), F.where('month', '>=', y + '-01'), F.where('month', '<=', y + '-12')), s => cb(rows(s)), err),
+    subSince: (h, d, cb, err) => F.onSnapshot(F.query(col(h, 'entries'), F.where('date', '>=', d)), s => cb(rows(s)), err),
     subPots: (h, cb, err) => F.onSnapshot(F.query(col(h, 'entries'), F.where('pot', '==', true)), s => cb(rows(s)), err),
     // Не се чека одговор: без сигнал записот останува на телефонот и се праќа подоцна.
     saveHouse: (h, data) => F.updateDoc(house(h), data),
@@ -73,6 +74,7 @@ function memory() {
     subCats: (h, cb) => sub(() => cb(all('categories'))),
     subMonth: (h, m, cb) => sub(() => cb(all('entries').filter(e => e.month === m))),
     subYear: (h, y, cb) => sub(() => cb(all('entries').filter(e => e.month.startsWith(y)))),
+    subSince: (h, x, cb) => sub(() => cb(all('entries').filter(e => e.date >= x))),
     subPots: (h, cb) => sub(() => cb(all('entries').filter(e => e.pot))),
     async saveHouse(h, x) { Object.assign(d.house, x); fire(); },
     async save(h, c, id, x) { d[c].set(id, x); fire(); },
